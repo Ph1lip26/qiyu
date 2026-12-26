@@ -1,0 +1,23 @@
+<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'"><title>栖语</title>
+<link rel="stylesheet" href="style.css"></head>
+<body>
+<aside><div class="spacer"></div><div class="brand"><img src="bird.svg">栖语</div>
+<button id="new" class="big"><i data-i="plus"></i>新对话<kbd>⌘ N</kbd></button>
+<div class="search"><i data-i="search"></i><input id="search" placeholder="搜索对话" aria-label="搜索对话"></div>
+<div id="history"></div><div class="foot"><button id="prefs"><i data-i="settings"></i>设置与模型<kbd>⌘ ,</kbd></button></div></aside>
+<main><header><button id="fold" title="切换侧边栏"><i data-i="panel"></i></button><button id="model"><span id="modelname"></span><i data-i="down"></i></button><div class="space"></div><button id="status" title="模型与内存"><b></b><span>按需加载</span></button><button id="fresh" title="新对话"><i data-i="edit"></i></button></header>
+<section id="scroll"><div id="thread"></div></section>
+<div id="bottom">
+<div id="welcome"><img src="bird.svg"><h1>今天想聊点什么？</h1><p id="intro">在这台 Mac 上，与千问 3.5 · 4B 对话</p></div>
+<div id="queue" hidden></div>
+<div id="composer"><div id="attachment" hidden></div><textarea rows="1" id="prompt" placeholder="给千问 3.5 · 4B 发消息…" aria-label="消息"></textarea>
+<div class="row"><button id="attach" title="添加文件或拖到这里"><i data-i="clip"></i></button><button id="care" title="先拟答，再用同一模型核对原题。复核可能出错，超长输入自动改为直接回答。"><i data-i="bulb"></i>复核</button><span id="hint">可拖入文件</span><span class="space"></span><span id="count"></span><button id="enqueue" hidden>排队 ↵</button><button id="send" title="发送"><i data-i="up"></i></button></div></div>
+<div id="ideas"><button data-text="请提取下面内容的关键信息，按要点列出："><i data-i="note"></i>提炼要点</button><button data-text="请用一个生活中的例子，解释这个概念："><i data-i="bulb"></i>解释概念</button><button data-text="请把下面的内容整理为待办，标出负责人和截止时间："><i data-i="todo"></i>整理待办</button></div>
+</div>
+<div id="privacy"><i data-i="shield"></i><span>本机推理 · 对话保存在此 Mac</span></div>
+</main><input type="file" hidden id="file" accept=".txt,.md,.csv,.json,.pdf,.docx,.py,.swift,.js,.log,.ts,.html,.css,.yaml,.yml">
+<div id="drop" hidden>松开以添加文档</div><div id="toast" hidden></div>
+<div id="menu" hidden></div>
+<dialog id="modal"><div class="row"><h2 id="heading"></h2><span class="space"></span><button id="close" title="关闭"><i data-i="x"></i></button></div><div id="body"></div></dialog>
+<script src="markdown.js"></script><script src="app.js"></script></body></html>

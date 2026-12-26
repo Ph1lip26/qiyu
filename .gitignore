@@ -1,0 +1,15 @@
+.DS_Store
+build-output/
+node_modules/
+__pycache__/
+*.pyc
+*.log
+*.app/
+*.zip
+*.safetensors
+*.gguf
+history.json
+verified.local
+venv/
+models/
+.env*

@@ -1,0 +1,16 @@
+#!/bin/zsh
+set -eu
+ROOT=${0:A:h}
+A="${QIYU_BUILD_DIR:-$ROOT/build-output}"
+mkdir -p "$A/modules"
+swiftc -O -target arm64-apple-macosx15.0 -file-prefix-map "$ROOT"=. -module-cache-path "$A/modules" "$ROOT/Main.swift" -o "$A/Qiyu"
+P="$A/栖语.app/Contents"
+mkdir -p "$P/MacOS" "$P/Resources"
+cp "$A/Qiyu" "$P/MacOS/"
+cp "$ROOT"/Resources/{app.js,style.css,worker.py,bird.svg,index.html,AppIcon.icns,markdown.js,markdown-license.txt} "$P/Resources/"
+cat > "$P/Info.plist" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Qiyu</string><key>CFBundleIdentifier</key><string>local.qiyu.desktop</string><key>CFBundleDisplayName</key><string>栖语</string><key>CFBundleName</key><string>栖语</string><key>CFBundleVersion</key><string>3</string><key>CFBundleShortVersionString</key><string>1.2.0</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleDevelopmentRegion</key><string>zh_CN</string><key>NSHighResolutionCapable</key><true/><key>LSMinimumSystemVersion</key><string>15.0</string>
+</dict></plist>
+EOF
+codesign --force --sign - "$A/栖语.app"
