@@ -1,10 +1,60 @@
 import os,sys,json,time,select,signal,http.client,traceback,pathlib,resource
 Q=pathlib.Path(os.environ['Q_RUNTIME'])
-ALLOWED={'Qwen3.5-4B-4bit','Qwen3.5-4B-6bit','gemma-4-e4b-it-4bit'}
+ALLOWED={'Qwen3.5-4B-4bit','Qwen3.5-4B-Uncensored-4bit','Qwen3.5-9B-Uncensored-4bit','Qwen3.5-4B-6bit','gemma-4-e4b-it-4bit'}
 origin=os.getppid()
 def emit(kind,**data):
  print(json.dumps(dict(event=kind,**data),ensure_ascii=False),flush=True)
-def local(request):
+class Visible:
+ """Hold ambiguous opening tokens until we know they are safe to display."""
+ def __init__(self):
+  self.buf=''
+  self.ends=[]
+  self.body=False
+  self.trim=False
+ def feed(self,text):
+  if self.body:return text
+  self.buf+=text
+  while True:
+   if self.ends:
+    j=self.buf.find('<')
+    if j<0:
+     self.buf=''
+     return ''
+    self.buf=self.buf[j:]
+   val=self.buf.lstrip() if not self.ends else self.buf
+   if not val:return ''
+   low=val.lower()
+   tags=['<think>','<analysis>','<reasoning>']
+   if self.ends:tags.append(self.ends[-1])
+   for tag in tags:
+    if low.startswith(tag):
+     self.buf=val[len(tag):]
+     if tag.startswith('</'):self.ends.pop()
+     else:self.ends.append('</'+tag[1:])
+     self.trim=True
+     break
+    if tag.startswith(low):return ''
+   else:
+    if self.ends:
+     self.buf=self.buf[1:]
+     continue
+    self.body=True
+    result=val if self.trim else self.buf
+    self.buf=''
+    return result
+ def finish(self):
+  return '' if self.ends or self.trim else self.buf
+
+import re
+def output_rule(content):
+ text=content.rsplit('【附件结束】',1)[-1].strip()
+ if re.search(r'一段话|一段正文|一段文字|一段文案|一个段落|只(?:要|写|用|输出|生成)一段|(?:写|生成|来|给我)一段.{0,12}(?:寄语|介绍|短文|描述|祝福|评价|说明)',text) and not re.search(r'每.{0,3}一段|各.{0,3}一段|分段|逐段|多段|不要(?:只|写)?一段|一段代码',text):
+  return '直接给出一段连贯的正文，只有一个自然段，不加前言、标题、列表、表格、分析过程或结语。'
+ if re.search(r'只(?:要|给|输出|返回|写|说)(?:出)?(?:最终)?(?:答案|结果|正文|原文|成品|一[句行])|不要(?:显示|输出|写|展示)?(?:思考|分析|推理|解释)|一句话回答',text):
+  return '严格按本次要求只输出最终内容，不加前言、思考过程、说明或追问。'
+ return ''
+
+def local(request,planning=False):
  global rt
  key=request.get('model','Qwen3.5-4B-4bit')
  if key not in ALLOWED:raise ValueError('不支持此模型')
@@ -28,8 +78,14 @@ def local(request):
  messages=request['messages'][:]
  careful=bool(request.get('careful')) and key.startswith('Qwen3.5')
  emit('status',text='正在阅读上下文')
+ style=str(request.get('instruction') or '')[:400].strip()
+ rule=None if planning else output_rule(messages[-1]['content'])
+ def styled(batch):
+  if rule:return [dict(role='system',content=rule)]+batch
+  if not style:return batch
+  return batch[:-1]+[dict(batch[-1],content='回答偏好（具体题目要求优先）：'+style+'\n'+batch[-1]['content'])]
  def encode(think):
-  return tok.apply_chat_template(messages,tokenize=True,add_generation_prompt=True,enable_thinking=think)
+  return tok.apply_chat_template(styled(messages),tokenize=True,add_generation_prompt=True,enable_thinking=think)
  ids=encode(False)
  while len(ids)>8192:
   if len(messages)<=2:raise ValueError('本条消息过长，请缩短文字或分段发送文件。')
@@ -40,6 +96,11 @@ def local(request):
  mx.reset_peak_memory()
  def stream(prompt,n):
   return stream_generate(model,tok,prompt=prompt,max_tokens=n,sampler=make_sampler(temp=0),prefill_step_size=256)
+ if planning:
+  out=[];visible=Visible()
+  for c in stream(ids,900):out.append(visible.feed(c.text or ''))
+  if c.finish_reason=='length':raise ValueError('内容过长，未采用截断结果，请缩小任务。')
+  return ''.join(out)+visible.finish()
  spent=0
  if careful:
   emit('status',text='正在拟答')
@@ -49,11 +110,12 @@ def local(request):
   if len(q)<=8192:
    for c in stream(q,384):
     draft.append(c.text)
+    if c.text:emit('draft',text=c.text)
     if c.generation_tokens%64==0:emit('status',text=f'正在拟答 · {c.generation_tokens} token')
    spent=c.generation_tokens
    emit('status',text='正在核对原题')
-   instruction='核对以上参考答案。只按原问题要求的格式给出最终答案，纠正错误，不要额外解释。原问题：'+messages[-1]['content']
-   ids=tok.apply_chat_template(messages+[{'role':'assistant','content':''.join(draft)},{'role':'user','content':instruction}],
+   instruction=rule+'核对以上参考答案。只按原问题要求的格式给出最终答案，纠正错误，不要额外解释。原问题：'+messages[-1]['content']
+   ids=tok.apply_chat_template(styled(messages)+[{'role':'assistant','content':''.join(draft)},{'role':'user','content':instruction}],
     tokenize=True,add_generation_prompt=True,enable_thinking=False)
   else:
    ids=q
@@ -63,17 +125,44 @@ def local(request):
    spent=0
  first=None
  update=0
- for c in stream(ids,1536):
+ visible=Visible()
+ thinking=bool(request.get('thinking')) and not careful and key.startswith('Qwen3.5')
+ def final_tokens():
+  nonlocal spent
+  if thinking and tok.think_end_id is not None:
+   emit('status',text='千问正在思考')
+   channel=True
+   for part in stream(encode(True),2304):
+    if channel:
+     spent=part.generation_tokens
+     if part.token==tok.think_end_id:
+      channel=False
+      emit('status',text='思考结束，正在作答')
+     elif spent>=768 or part.finish_reason:
+      emit('status',text='思考未完成，改用直接回答')
+      break
+     elif part.text:emit('thought',text=part.text)
+    else:yield part
+   if not channel:return
+  yield from stream(ids,1536)
+ answer_count=0
+ for c in final_tokens():
+  answer_count+=1
   now=time.monotonic()
-  if c.text:
+  piece=visible.feed(c.text or "")
+  if thinking and first is None:piece=piece.lstrip()
+  if piece:
    if first is None:first=now
-   emit('delta',text=c.text)
+   emit('delta',text=piece)
   if first and now-update>=.4:
-   emit('progress',tokens=c.generation_tokens,speed=round((c.generation_tokens-1)/max(.05,now-first),1),memory=round(mx.get_active_memory()/1e9,2))
+   emit('progress',tokens=c.generation_tokens,speed=round((answer_count-1)/max(.05,now-first),1),memory=round(mx.get_active_memory()/1e9,2))
    update=now
+ tail=visible.finish()
+ if tail:emit('delta',text=tail)
+ if not first and not tail:raise ValueError('没有生成可显示的正文，请重试或缩短问题。')
  end=time.monotonic()
- speed=(c.generation_tokens-1)/max(.01,end-first) if first and c.generation_tokens>3 else 0
- emit('done',seconds=round(end-start,2),first=round(first-start,2) if first else None,tokens=c.generation_tokens,thought=spent,speed=round(speed,1),length=c.finish_reason=='length',memory=round(mx.get_active_memory()/1e9,2),peak=round(mx.get_peak_memory()/1e9,2))
+ speed=(answer_count-1)/max(.01,end-first) if first and answer_count>3 else 0
+ emit('done',seconds=round(end-start,2),first=round(first-start,2) if first else None,tokens=answer_count,thought=spent,speed=round(speed,1),length=c.finish_reason=='length',memory=round(mx.get_active_memory()/1e9,2),peak=round(mx.get_peak_memory()/1e9,2))
 def other(r):
  port=int(r['port'])
  if not 1024<=port<=65535:raise ValueError('请填写 1024 到 65535 之间的端口号。')
@@ -92,10 +181,12 @@ def other(r):
   response=conn.getresponse()
   if response.status!=200:raise ValueError('本机模型请求失败（HTTP %d），请检查模型名称和上下文长度。'%response.status)
   limited=False
+  visible=Visible()
   if 'application/json' in response.getheader('Content-Type',''):
    choice=json.loads(response.read(4000000))['choices'][0]
    limited=choice.get('finish_reason')=='length'
-   emit('delta',text=choice['message']['content'] or '')
+   piece=visible.feed(choice['message']['content'] or '')
+   if piece:emit('delta',text=piece)
   else:
    for line in response:
     if not line.startswith(b'data:'):continue
@@ -106,7 +197,10 @@ def other(r):
     for c in data.get('choices',[]):
      limited=limited or c.get('finish_reason')=='length'
      s=c.get('delta',{}).get('content')
-     if s:emit('delta',text=s)
+     piece=visible.feed(s or '')
+     if piece:emit('delta',text=piece)
+  tail=visible.finish()
+  if tail:emit('delta',text=tail)
   emit('done',length=limited)
  finally:conn.close()
 rt=None
@@ -123,7 +217,21 @@ while os.getppid()==origin:
   r=json.loads(line)
   idle=max(1,min(3600,int(r.get('idle',300))))
   if r['op']=='timer':continue
-  if r.get('port'):other(r)
+  if r.get('agent'):
+   if r.get('port') or r.get('model') not in ALLOWED:raise ValueError('知识库只使用内置模型。')
+   from agent import task
+   def generate(system,user):
+    return local(dict(model=r['model'],messages=[dict(role='system',content=system),dict(role='user',content=user)]),True)
+   if r['agent']['mode']=='desk':
+    if r['agent']['kind'] in ('web','page','orca','route'):
+     from online import online
+     result=online(r['agent'],emit,generate)
+    else:
+     from desk import execute
+     result=execute(r,emit,generate)
+   else:result=task(r,emit,generate)
+   emit('delta',text=result);emit('done',length=False)
+  elif r.get('port'):other(r)
   else:local(r)
   last=time.monotonic()
  except Exception as e:

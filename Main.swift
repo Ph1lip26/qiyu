@@ -3,6 +3,54 @@ import WebKit
 import PDFKit
 import Darwin
 
+import AppKit
+import Carbon
+
+final class QuickKey {
+    private let action: () -> Void
+    private var ref: EventHotKeyRef?
+    private var handler: EventHandlerRef?
+    private(set) var ok = false
+
+    init(_ callback: @escaping () -> Void) {
+        action = callback
+        let id = EventHotKeyID(signature: QuickKey.sig, id: 1)
+        guard RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id,
+                                  GetApplicationEventTarget(), 0, &ref) == noErr else { return }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
+                                 eventKind: UInt32(kEventHotKeyPressed))
+        let err = InstallEventHandler(GetApplicationEventTarget(), { _, event, user in
+            guard let event, let user else { return OSStatus(eventNotHandledErr) }
+            var hid = EventHotKeyID()
+            let st = GetEventParameter(event, EventParamName(kEventParamDirectObject),
+                                       EventParamType(typeEventHotKeyID), nil,
+                                       MemoryLayout<EventHotKeyID>.size, nil, &hid)
+            guard st == noErr, hid.signature == QuickKey.sig, hid.id == 1 else {
+                return OSStatus(eventNotHandledErr)
+            }
+            let key = Unmanaged<QuickKey>.fromOpaque(user).takeUnretainedValue()
+            if Thread.isMainThread { key.action() }
+            else { DispatchQueue.main.async { key.action() } }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        guard err == noErr else {
+            if let r = ref { _ = UnregisterEventHotKey(r) }
+            ref = nil
+            handler = nil
+            return
+        }
+        ok = true
+    }
+
+    deinit {
+        if let h = handler { _ = RemoveEventHandler(h) }
+        if let r = ref { _ = UnregisterEventHotKey(r) }
+    }
+
+    private static let sig = OSType(0x514B4559) // "QKEY"
+}
+
+
 let support = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("QiyuLocal")
 let q = support.appendingPathComponent("runtime").resolvingSymlinksInPath()
 let test = CommandLine.arguments.contains("--ui-test")
@@ -13,6 +61,27 @@ let store = base.appendingPathComponent("history.json")
 typealias Obj = [String:Any]
 func encoded(_ x:Any)->Data { (try? JSONSerialization.data(withJSONObject:x,options:[.fragmentsAllowed])) ?? Data() }
 class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandler,WKUIDelegate,WKNavigationDelegate {
+ var project:String?
+ var hot:QuickKey?
+ var original:NSRect?
+ var ready=false
+ var pending:String?
+ func configure(_ on:Bool){
+  if !on {hot=nil;return}
+  if hot==nil && !test{
+   hot=QuickKey { [weak self] in self?.reveal("") }
+   if hot?.ok != true {hot=nil;send(["event":"keyError"])}
+  }
+ }
+ func reveal(_ text:String){
+  if test{return}
+  guard ready else {pending=text;return}
+  win.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+  send(["event":"quick","text":text])
+ }
+ @objc func askSelection(_ pasteboard:NSPasteboard,userData:String?,error:AutoreleasingUnsafeMutablePointer<NSString?>){
+  if let text=pasteboard.string(forType:.string){reveal(text)}
+ }
  var win:NSWindow!
  var web:WKWebView!
  var proc:Process?
@@ -38,7 +107,7 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
   p.executableURL=q.appendingPathComponent("venv/bin/python")
   p.arguments=["-Bu",assets.appendingPathComponent("worker.py").path]
   p.currentDirectoryURL=q
-  p.environment=["PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":q.path+"/home","TMPDIR":q.path+"/tmp/","HF_HOME":q.path+"/hf","HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","Q_RUNTIME":q.path,"HF_HUB_DISABLE_TELEMETRY":"1","TOKENIZERS_PARALLELISM":"false","LANG":"en_US.UTF-8","PYTHONUTF8":"1"]
+  p.environment=["QIYU_SUPPORT":base.path,"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":q.path+"/home","TMPDIR":q.path+"/tmp/","HF_HOME":q.path+"/hf","HF_HUB_OFFLINE":"1","TRANSFORMERS_OFFLINE":"1","Q_RUNTIME":q.path,"HF_HUB_DISABLE_TELEMETRY":"1","TOKENIZERS_PARALLELISM":"false","LANG":"en_US.UTF-8","PYTHONUTF8":"1"]
   p.standardInput=ip;p.standardOutput=op;p.standardError=FileHandle.nullDevice
   try p.run()
   proc=p;writer=ip.fileHandleForWriting;mode=port;token+=1
@@ -75,6 +144,38 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
   guard msg.frameInfo.isMainFrame,let data=msg.body as? Obj,let action=data["op"] as? String else{return}
   if test {print("action",action)}
   switch action{
+  case "ready":
+   ready=true;configure(data["hot"] as? Bool == true)
+   if let t=pending {pending=nil;reveal(t)}
+  case "project":
+   guard !busy else{return}
+   let panel=NSOpenPanel()
+   panel.canChooseFiles=false;panel.canChooseDirectories=true;panel.allowsMultipleSelection=false
+   panel.prompt="授权此文件夹";panel.message="仅供本次打开栖语期间的工作台使用。请选择具体项目，避免包含私人或敏感文件。"
+   panel.beginSheetModal(for:win){ result in
+    if result == .OK,let path=panel.url?.resolvingSymlinksInPath().path {
+     self.project=path;self.send(["event":"project","path":path])
+    }
+   }
+  case "forgetProject":
+   project=nil;send(["event":"project","path":""])
+  case "hot":configure(data["hot"] as? Bool == true)
+  case "compact":
+   if !test && original==nil && !win.styleMask.contains(.fullScreen){
+    original=win.frame;win.setContentSize(NSSize(width:760,height:540));win.center()
+   }
+  case "back":
+   if let frame=original{win.setFrame(frame,display:true);original=nil}
+   win.orderOut(nil);NSApp.hide(nil)
+  case "export":
+   guard let text=data["text"] as? String else{return}
+   let panel=NSSavePanel();panel.nameFieldStringValue="栖语问答.md"
+   panel.beginSheetModal(for:win){ r in
+    if r == .OK, let url=panel.url{
+     do{try text.write(to:url,atomically:true,encoding:.utf8);self.send(["event":"notice","text":"已导出 Markdown"])}
+     catch{self.send(["event":"notice","text":"未能保存文件"])}
+    }
+   }
   case "init":
    do {
     try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
@@ -83,7 +184,7 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
      guard let obj=try JSONSerialization.jsonObject(with:Data(contentsOf:store)) as? Obj,obj["chats"] is [Obj] else{throw CocoaError(.fileReadCorruptFile)}
      state=obj
     }
-    let builtins = ["Qwen3.5-4B-4bit","Qwen3.5-4B-6bit","gemma-4-e4b-it-4bit"].filter {
+    let builtins = ["Qwen3.5-4B-4bit","Qwen3.5-4B-Uncensored-4bit","Qwen3.5-9B-Uncensored-4bit","Qwen3.5-4B-6bit","gemma-4-e4b-it-4bit"].filter {
      FileManager.default.fileExists(atPath:q.appendingPathComponent("models/\($0)/verified.local").path)
     }
     send(["event":"init","state":state,"test":test,"builtins":builtins])
@@ -98,11 +199,40 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
   case "stop": stop();send(["event":"idle"])
   case "pdf","docx":
    guard let raw=data["bytes"] as? String,let file=Data(base64Encoded:raw) else{return}
-   var body=""
-   if action=="pdf",let pdf=PDFDocument(data:file){
-    for i in 0..<min(100,pdf.pageCount){body+=(pdf.page(at:i)?.string ?? "")+"\n"; if body.count>14000{break}}
-   }else if action=="docx"{body=(try? NSAttributedString(data:file,options:[.documentType:NSAttributedString.DocumentType.officeOpenXML],documentAttributes:nil).string) ?? ""}
-   send(["event":"document","name":data["name"] ?? "文档","text":String(body.prefix(14001))])
+   let name=data["name"] as? String ?? "文档"
+   func deliver(_ body:String,_ label:String){
+    send(["event":"document","name":label,"text":String(body.prefix(14001))])
+   }
+   if action=="pdf",let pdf=PDFDocument(data:file),pdf.pageCount>0 {
+    let n=pdf.pageCount,alert=NSAlert()
+    alert.messageText="选择 PDF 页码 · 共 \(n) 页"
+    alert.informativeText="输入单页或连续范围，如 3-7。每次最多 100 页，只提取文字层。"
+    let field=NSTextField(frame:NSRect(x:0,y:0,width:260,height:26))
+    field.stringValue="1-\(min(n,10))";alert.accessoryView=field
+    alert.addButton(withTitle:"读取");alert.addButton(withTitle:"取消")
+    alert.beginSheetModal(for:win){result in
+     let nums=field.stringValue.replacingOccurrences(of:" ",with:"").components(separatedBy:"-")
+     guard result == .alertFirstButtonReturn,nums.count<=2,let start=Int(nums.first ?? ""),let end=Int(nums.last ?? ""),start>=1,end<=n,end>=start,end-start<100 else {
+      self.send(["event":"document","cancel":true])
+      if result == .alertFirstButtonReturn{self.send(["event":"notice","text":"页码无效，请重新选择"])}
+      return
+     }
+     var content="",missing=0
+     for i in start...end{
+      let text=pdf.page(at:i-1)?.string?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+      if text.isEmpty{missing+=1;continue}
+      content+="【第 \(i) 页】\n"+text+"\n"
+      if content.utf16.count>14000{break}
+     }
+     deliver(content,"\(name) · \(start)–\(end) / \(n) 页"+(missing>0 ? " · \(missing) 页无文字":""))
+    }
+   }else if action=="docx"{
+    deliver((try? NSAttributedString(data:file,options:[.documentType:NSAttributedString.DocumentType.officeOpenXML],documentAttributes:nil).string) ?? "",name)
+   }else{deliver("",name)}
+  case "decision":
+   guard busy,mode==0,let file=writer else{return}
+   do {try file.write(contentsOf:encoded(data)+Data([10]))}
+   catch {stop();send(["event":"error","text":"确认未送达，请检查文件状态。"])}
   case "ask","list","timer":
    if action=="timer" && (proc==nil || busy){return}
    if busy{return}
@@ -111,7 +241,12 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
    do{
     if proc==nil{try launch(port)}
     busy=action != "timer"
-    let packet=encoded(data)+Data([10])
+    var packetData=data
+    packetData.removeValue(forKey:"project")
+    if let form=data["agent"] as? Obj,form["mode"] as? String=="desk",let path=project,form["scope"] as? String=="folder",form["query"] as? String==path {
+      packetData["project"]=path
+    }
+    let packet=encoded(packetData)+Data([10])
     guard let file=writer else{return}
     DispatchQueue.global().async {
      do{try file.write(contentsOf:packet)}catch{
@@ -124,7 +259,7 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
   }
  }
  func webView(_ webView:WKWebView,runOpenPanelWith parameters:WKOpenPanelParameters,initiatedByFrame frame:WKFrameInfo,completionHandler:@escaping ([URL]?)->Void){
-  let panel=NSOpenPanel();panel.allowsMultipleSelection=false
+  let panel=NSOpenPanel();panel.allowsMultipleSelection=true
   panel.beginSheetModal(for:win){v in completionHandler(v == .OK ? panel.urls:nil)}
  }
  func webView(_ w:WKWebView,decidePolicyFor action:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void){
@@ -146,6 +281,16 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
   menu("文件",[("新对话","newChat:","n"),("关闭窗口","performClose:","w")])
   menu("编辑",[("撤销","undo:","z"),("重做","redo:","Z"),("剪切","cut:","x"),("复制","copy:","c"),("粘贴","paste:","v"),("全选","selectAll:","a")])
   menu("窗口",[("最小化","performMiniaturize:","m"),("缩放","performZoom:","")])
+  let search=NSMenuItem();bar.addItem(search);let nav=NSMenu(title:"对话");search.submenu=nav
+  for (name,key,action) in [("临时聊天","N",#selector(toggleTemp)),("搜索对话","k",#selector(searchChats)),("当前对话查找","f",#selector(findText))]{
+   let item=nav.addItem(withTitle:name,action:action,keyEquivalent:key);item.target=self
+  }
+  if !test{NSApp.servicesProvider=self}
+  if let menu=bar.items.first?.submenu {
+   let services=NSMenu(title:"服务")
+   let item=NSMenuItem(title:"服务",action:nil,keyEquivalent:"")
+   item.submenu=services;menu.insertItem(item,at:1);NSApp.servicesMenu=services
+  }
   NSApp.mainMenu=bar
   let cfg=WKWebViewConfiguration()
   if test {
@@ -161,6 +306,13 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
   if !test {win.setFrameAutosaveName("QiyuWindow");win.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)}
   if test {DispatchQueue.main.asyncAfter(deadline:.now()+4){ self.web.evaluateJavaScript("document.title+' '+typeof window.receive+' '+document.body.innerText.slice(0,80)"){a,e in print(a as Any,e as Any)} }}
   web.loadFileURL(assets.appendingPathComponent("index.html"),allowingReadAccessTo:assets)
+ }
+ @objc func toggleTemp(){send(["event":"temporary"])}
+ @objc func searchChats(){send(["event":"search"])}
+ @objc func findText(){send(["event":"find"])}
+ func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+  if !flag{win.makeKeyAndOrderFront(nil)}
+  return true
  }
  @objc func newChat(){send(["event":"new"])}
  @objc func prefs(){send(["event":"settings"])}

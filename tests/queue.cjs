@@ -12,7 +12,7 @@ test('queue, error recovery, retry, review, draft and cancellation',async()=>{
  await p.addInitScript(()=>{
   window.sent=[];window.stops=0
   window.webkit={messageHandlers:{native:{postMessage(d){
-   if(d.op==='init')receive({event:'init',state:{},builtins:['Qwen3.5-4B-4bit','gemma-4-e4b-it-4bit']})
+   if(d.op==='init')receive({event:'init',state:{},builtins:['Qwen3.5-4B-4bit','Qwen3.5-4B-Uncensored-4bit','Qwen3.5-9B-Uncensored-4bit']})
    if(d.op==='stop')window.stops++
    if(d.op==='ask')window.sent.push(d)
    if(d.op==='save')window.saved=JSON.parse(JSON.stringify(d.state))
@@ -43,7 +43,7 @@ test('queue, error recovery, retry, review, draft and cancellation',async()=>{
  await enter('测试停止')
  await enter('排队内容')
  await p.click('#send')
- await p.locator('#queue button').last().click()
+ await p.getByText('撤回',{exact:true}).click()
  assert.equal(await p.inputValue('#prompt'),'排队内容')
  await p.press('#prompt','Shift+Enter')
  assert.equal(await p.evaluate(()=>sent.length),4)
@@ -57,7 +57,12 @@ test('queue, error recovery, retry, review, draft and cancellation',async()=>{
  await p.click('#new');await capture('dark')
  await p.click('#model')
  await p.locator('#menu button').nth(1).click()
- assert.equal(await p.locator('#care').isVisible(),false)
+ assert.equal(await p.evaluate(()=>chosen().model),'Qwen3.5-4B-Uncensored-4bit')
+ assert.equal(await p.locator('#care').isVisible(),true)
+ await p.click('#model')
+ await p.locator('#menu button').nth(2).click()
+ assert.equal(await p.evaluate(()=>chosen().model),'Qwen3.5-9B-Uncensored-4bit')
+ assert.equal(await p.locator('#care').isVisible(),true)
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),760)
  assert.deepEqual(errors,[])
  }finally{await browser.close()}
