@@ -142,7 +142,11 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
  }
  func userContentController(_ u:WKUserContentController,didReceive msg:WKScriptMessage){
   guard msg.frameInfo.isMainFrame,let data=msg.body as? Obj,let action=data["op"] as? String else{return}
-  if test {print("action",action)}
+  if test {
+   print("action",action)
+   let sample=base.appendingPathComponent("Sample")
+   if action=="ask" && FileManager.default.fileExists(atPath:sample.path) {project=sample.path}
+  }
   switch action{
   case "ready":
    ready=true;configure(data["hot"] as? Bool == true)
@@ -242,6 +246,7 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
     if proc==nil{try launch(port)}
     busy=action != "timer"
     var packetData=data
+    packetData["hasFolder"] = project != nil
     packetData.removeValue(forKey:"project")
     if let form=data["agent"] as? Obj,form["mode"] as? String=="desk",let path=project,form["scope"] as? String=="folder",form["query"] as? String==path {
       packetData["project"]=path

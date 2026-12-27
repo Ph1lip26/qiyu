@@ -74,9 +74,10 @@ function advance(){
 }
 function enqueue(){
  if(!busy)return send()
- if(active?.agent)return toast('请先完成知识库任务')
+ if(active?.agent)return toast('请先完成当前工具任务')
  const item=readInput()
  if(!item)return
+ if(!item.port&&!item.file&&chatFile(item.text))return toast('文件操作需要单独发送，请等待本次回答完成。')
  if(!queue().length)curr().paused=false; if(queue().length>=5)return toast('最多同时排队 5 条消息')
  const c=curr();(c.pending??=[]).push(item)
  ask.value='';attach=null;stash();save();resize();paintQueue();ask.focus()
@@ -119,6 +120,11 @@ function message(m,i){
   if(m.note)node.append(el('small',m.error?'err':'file',m.note))
   const actions=el('div','actions'),copy=button('',()=>{native({op:'copy',text:m.text});toast('已复制回答')})
   copy.innerHTML=icon('copy');copy.title='复制回答';if(m.text)actions.append(copy)
+  if(!busy&&!chosen().port){
+   if(m.error&&m.resume)node.append(button('恢复任务并核对',()=>resumeDesk(m.resume),'pathPick'))
+   if(m.files)node.append(button(projectPath?'打开工作台':'授权项目文件夹',()=>projectPath?deskPanel():native({op:'project'}),'pathPick'))
+   if(!temp&&m.candidate)node.append(button('确认记住这条信息',()=>memoryCandidate(m.candidate),'pathPick'))
+  }
   if(m.desk&&!busy&&!chosen().port)node.append(button('回到工作台',()=>deskPanel(),'pathPick'))
   else if(m.agent&&!busy&&!chosen().port){
    if(m.matches?.length){
@@ -177,6 +183,11 @@ function send(){
  const item=readInput()
  if(!item)return
  if(queue().length)return toast('还有排队消息，请先继续或撤回。')
+ if(!item.file&&!chosen().port){
+  const task=chatFile(item.text)
+  if(task&&!projectPath){native({op:'project'});return toast('选择项目文件夹后，请再次发送。')}
+  if(task)item.agent=task
+ }
  ask.value='';attach=null;stash();submit(item)
 }
 function submit(item){
@@ -197,6 +208,12 @@ function run(c,careful=canThink()&&!!state.careful,previous=null,agent=null,thin
  }
  active={role:'assistant',name:m.name+(careful?' · 复核':''),text:'',note:'上次生成未完成',error:true}
  if(previous){active.versions=[...(previous.versions||[]),plain(previous)];active.position=active.versions.length;active.back=previous.position??0}
+ const prompt=c.msg.at(-1).text
+ if(!agent&&!m.port){
+  active.files=/文件|读写|目录/.test(prompt)
+  if(!temp&&/记住|我喜欢|我偏好|我决定|以后都|我的目标/.test(prompt))active.candidate=prompt.slice(0,300)
+ }
+ if(agent?.mode==='desk'&&!temp)active.resume={kind:agent.kind,job:agent.job,scope:agent.scope,target:agent.target,query:agent.query}
  active.thinking=!!(thinking&&!careful&&!agent&&!m.port)
  active.trace=[agent?'准备连接知识库':careful?'准备复核':'准备回答']
  if(agent){active.agent=true;active.target=agent.query;active.desk=agent.mode==='desk';active.name+=active.desk?' · 工作台':' · 知识库';if(active.desk)active.trace=['准备工作台']}
@@ -207,7 +224,9 @@ function run(c,careful=canThink()&&!!state.careful,previous=null,agent=null,thin
  scrollArea.scrollTop=scrollArea.scrollHeight
  traceClock=setInterval(()=>refreshTrace(),500)
  if(agent){native({op:'ask',model:m.model,port:0,idle:state.idle,agent});if(!active.desk)active.form=agent;return}
- native({op:'ask',thinking:active.thinking,instruction:m.port?'':state.instruction||'',careful,model:m.model,port:m.port,messages:messages.slice(-31),idle:state.idle})
+ const digest=m.port?'':condensed(messages)
+ if(digest)refreshTrace('已压缩较早对话 · 保留关键用户原话')
+ native({op:'ask',memoryCandidate:!!active.candidate&&/^请?记住/.test(prompt),digest:m.port?'':[!temp&&state.personal,digest].filter(Boolean).join('\n'),thinking:active.thinking,instruction:m.port?'':state.instruction||'',careful,model:m.model,port:m.port,messages:messages.slice(digest?-13:-31),idle:state.idle})
  if(messages.length>31)active.short=true
 }
 scrollArea.onscroll=()=>{follow=scrollArea.scrollHeight-scrollArea.clientHeight-scrollArea.scrollTop<90}
@@ -269,6 +288,7 @@ window.receive=d=>{
  case 'thought':if(active)active.thoughtText=(active.thoughtText||'')+d.text;break
  case 'draft':if(active){active.draftText=(active.draftText||'')+d.text}break
  case 'matches':if(active)active.matches=d.paths;break
+ case 'checkpoint':if(active?.resume){Object.assign(active.resume,{plan:d.plan,steps:d.steps});save()}break
  case 'project':projectChanged(d.path);break
  case 'trace':if(active){if(d.path)active.target=d.path;refreshTrace(d.text);wait.textContent=d.text}break
  case 'proposal':proposal(d);break
@@ -281,6 +301,9 @@ window.receive=d=>{
   if(!busy)break
   mem=d.memory||'';active.stats=[d.speed?d.speed+' t/s':'',d.first!=null?'首字 '+d.first+' 秒':'',d.seconds?d.seconds+' 秒':'',d.tokens?d.tokens+' token':''].filter(Boolean).join(' · ')
   active.detail=d.peak?'输入 '+active.used+' / 8192 · '+(active.thinking?'思考 ':'复核 ')+d.thought+' token · MLX 峰值 '+d.peak+' GB':''
+  if(d.failed){finish('执行没有成功，请检查输出后重试。',true);break}
+  if(d.outcome)active.outcome=d.outcome
+  delete active.resume
   finish(d.length?'已到单次回答上限，可以发送“继续”。':'');break
  case 'error':
   live=false;mem='';status()
@@ -334,7 +357,7 @@ function traceBox(m, running) {
   if(m.desk){
    const progress=el('progress')
    progress.max=4;progress.value=running?(trace.some(t=>t.startsWith('核验'))?3:trace.length>2?2:1):m.error?2:4
-   box.append(progress,el('small','',running?'  计划 → 执行 → 核验 → 结果':m.error?'  已中止':'  已结束'))
+   box.append(progress,el('small','',running?'  计划 → 执行 → 核验 → 结果':m.error?'  已中止':m.outcome||'  已结束'))
   }
   if (trace.length === 0) {
     const empty = document.createElement('div');

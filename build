@@ -6,13 +6,15 @@ mkdir -p "$A/modules"
 swiftc -O -target arm64-apple-macosx15.0 -file-prefix-map "$ROOT"=. -module-cache-path "$A/modules" "$ROOT/Main.swift" -o "$A/Qiyu"
 P="$A/栖语.app/Contents"
 mkdir -p "$P/MacOS" "$P/Resources"
+swiftc -O -target arm64-apple-macosx15.0 -module-cache-path "$A/modules" "$ROOT/Embed.swift" -o "$P/MacOS/Embed"
+codesign --force --sign - "$P/MacOS/Embed"
 cp "$A/Qiyu" "$P/MacOS/"
-cp "$ROOT"/Resources/{app.js,style.css,worker.py,vault.py,agent.py,research.py,desk.py,online.py,extract.py,ranker.py,runner.py,desk.js,bird.svg,index.html,AppIcon.icns,markdown.js,markdown-license.txt,tools.js,features.js,katex.min.js,katex.min.css,katex-license.txt} "$P/Resources/"
+cp "$ROOT"/Resources/{app.js,style.css,worker.py,vault.py,agent.py,research.py,desk.py,assist.py,mechanics.py,vector.py,online.py,extract.py,ranker.py,runner.py,desk.js,bird.svg,index.html,AppIcon.icns,markdown.js,markdown-license.txt,tools.js,features.js,katex.min.js,katex.min.css,katex-license.txt} "$P/Resources/"
 mkdir -p "$P/Resources/fonts"
 cp "$ROOT"/Resources/fonts/*.woff2 "$P/Resources/fonts/"
 cat > "$P/Info.plist" <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>Qiyu</string><key>CFBundleIdentifier</key><string>local.qiyu.desktop</string><key>CFBundleDisplayName</key><string>栖语</string><key>CFBundleName</key><string>栖语</string><key>CFBundleVersion</key><string>8</string><key>CFBundleShortVersionString</key><string>2.0.0</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleDevelopmentRegion</key><string>zh_CN</string><key>NSHighResolutionCapable</key><true/><key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>CFBundleExecutable</key><string>Qiyu</string><key>CFBundleIdentifier</key><string>local.qiyu.desktop</string><key>CFBundleDisplayName</key><string>栖语</string><key>CFBundleName</key><string>栖语</string><key>CFBundleVersion</key><string>9</string><key>CFBundleShortVersionString</key><string>2.1.0</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>AppIcon</string><key>CFBundleDevelopmentRegion</key><string>zh_CN</string><key>NSHighResolutionCapable</key><true/><key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSServices</key><array><dict><key>NSMenuItem</key><dict><key>default</key><string>用栖语提问</string></dict><key>NSMessage</key><string>askSelection</string><key>NSPortName</key><string>栖语</string><key>NSSendTypes</key><array><string>public.utf8-plain-text</string><string>NSStringPboardType</string></array></dict></array></dict></plist>
 EOF
 codesign --force --sign - "$A/栖语.app"
