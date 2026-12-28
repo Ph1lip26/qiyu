@@ -1,6 +1,22 @@
 import Cocoa
 import WebKit
 import PDFKit
+import Vision
+import ImageIO
+
+func recognize(_ image:CGImage)->String{
+ let request=VNRecognizeTextRequest()
+ request.recognitionLevel = .accurate
+ request.recognitionLanguages=["zh-Hans","en-US"]
+ request.usesLanguageCorrection=true
+ do{try VNImageRequestHandler(cgImage:image).perform([request])}catch{return ""}
+ return (request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:"\n")
+}
+func thumb(_ data:Data)->CGImage?{
+ guard let src=CGImageSourceCreateWithData(data as CFData,nil) else{return nil}
+ return CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:2048] as CFDictionary)
+}
+
 import Darwin
 
 import AppKit
@@ -201,16 +217,42 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
    if let s=data["text"] as? String {NSPasteboard.general.clearContents(); NSPasteboard.general.setString(s,forType:.string)}
   case "drag":if let e=NSApp.currentEvent,e.type == .leftMouseDown {win.performDrag(with:e)}
   case "stop": stop();send(["event":"idle"])
-  case "pdf","docx":
+  case "pdf","docx","image","xlsx":
    guard let raw=data["bytes"] as? String,let file=Data(base64Encoded:raw) else{return}
    let name=data["name"] as? String ?? "文档"
    func deliver(_ body:String,_ label:String){
     send(["event":"document","name":label,"text":String(body.prefix(14001))])
    }
+   if action=="xlsx"{
+    DispatchQueue.global(qos:.userInitiated).async{
+     let reader=Process(),input=Pipe(),output=Pipe()
+     reader.executableURL=q.appendingPathComponent("venv/bin/python")
+     reader.arguments=["-IB",assets.appendingPathComponent("sheet.py").path]
+     reader.standardInput=input;reader.standardOutput=output;reader.standardError=FileHandle.nullDevice
+     var text=""
+     do{
+      try reader.run()
+      try input.fileHandleForWriting.write(contentsOf:file)
+      try input.fileHandleForWriting.close()
+      text=String(decoding:output.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self)
+      reader.waitUntilExit()
+     }catch{if reader.isRunning{reader.terminate()}}
+     let value=text
+     DispatchQueue.main.async{deliver(value,name+" · 单元格值")}
+    }
+    return
+   }
+   if action=="image"{
+    DispatchQueue.global(qos:.userInitiated).async{
+     let text=thumb(file).map(recognize) ?? ""
+     DispatchQueue.main.async{deliver(String(text.prefix(4000)),name)}
+    }
+    return
+   }
    if action=="pdf",let pdf=PDFDocument(data:file),pdf.pageCount>0 {
     let n=pdf.pageCount,alert=NSAlert()
     alert.messageText="选择 PDF 页码 · 共 \(n) 页"
-    alert.informativeText="输入单页或连续范围，如 3-7。每次最多 100 页，只提取文字层。"
+    alert.informativeText="输入单页或连续范围，如 3-7。每次最多 100 页，扫描页自动识别前 10 张。"
     let field=NSTextField(frame:NSRect(x:0,y:0,width:260,height:26))
     field.stringValue="1-\(min(n,10))";alert.accessoryView=field
     alert.addButton(withTitle:"读取");alert.addButton(withTitle:"取消")
@@ -221,14 +263,22 @@ class Host:NSObject,NSApplicationDelegate,NSWindowDelegate,WKScriptMessageHandle
       if result == .alertFirstButtonReturn{self.send(["event":"notice","text":"页码无效，请重新选择"])}
       return
      }
-     var content="",missing=0
+     DispatchQueue.global(qos:.userInitiated).async{
+     var content="",missing=0,ocrPages=0
      for i in start...end{
-      let text=pdf.page(at:i-1)?.string?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+      var text=pdf.page(at:i-1)?.string?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+      if text.isEmpty,ocrPages<10,let page=pdf.page(at:i-1){
+       ocrPages+=1
+       let image=page.thumbnail(of:NSSize(width:1536,height:2048),for:.mediaBox)
+       if let cg=image.cgImage(forProposedRect:nil,context:nil,hints:nil){text=recognize(cg)}
+      }
       if text.isEmpty{missing+=1;continue}
       content+="【第 \(i) 页】\n"+text+"\n"
       if content.utf16.count>14000{break}
      }
-     deliver(content,"\(name) · \(start)–\(end) / \(n) 页"+(missing>0 ? " · \(missing) 页无文字":""))
+     let body=content,skipped=missing
+     DispatchQueue.main.async{deliver(body,"\(name) · \(start)–\(end) / \(n) 页"+(skipped>0 ? " · \(skipped) 页无文字":""))}
+     }
     }
    }else if action=="docx"{
     deliver((try? NSAttributedString(data:file,options:[.documentType:NSAttributedString.DocumentType.officeOpenXML],documentAttributes:nil).string) ?? "",name)

@@ -10,7 +10,7 @@ function temporary(){
  if(blocked())return
  if(temp){pick(state.active);return}
  stash();save();_qi=-1
- temp={id:'tmp',title:'临时对话',msg:[]};restoreDraft();render();ask.focus()
+ temp={id:crypto.randomUUID(),title:'临时对话',msg:[]};restoreDraft();render();ask.focus()
 }
 function quick(text){
  if(busy||reading||scan||modal.open)return toast('当前任务尚未结束')
@@ -75,7 +75,7 @@ function setTheme(v){document.documentElement.dataset.theme=v}
 function extraPrefs(){
  const div=el('div')
  div.innerHTML='<label>外观</label><select id="theme"><option value="auto">跟随系统</option><option value="dark">深色</option><option value="light">浅色</option></select><label>个人指令 · 仅内置模型，最多 400 字</label><textarea id="instruction" maxlength="400" rows="3" placeholder="例如，先给结论，再列依据。"></textarea><label><input type="checkbox" id="hot"> ⌥ 空格打开快捷提问（运行时）</label><p>选中文字可用系统服务「用栖语提问」。Esc 返回，临时对话不保存。</p>'
- body.prepend(div)
+ body.prepend(div);prefs23()
  $('theme').value=state.theme||'auto';$('theme').onchange=e=>{setTheme(state.theme=e.target.value);save()}
  $('instruction').value=state.instruction??'用中文，先给结论，对比优先用表格。区分事实、计划和建议。专业计算列出公式、单位。用户另有格式要求时优先遵守。'
  if(state.instruction==null)$('instruction').value=''
@@ -101,16 +101,19 @@ async function files(list){
  if(f.size>8388608){toast('每个文件最多 8 MB');continue}
  const ext=f.name.split('.').pop().toLowerCase()
  let item
- if(['pdf','docx'].includes(ext)){
+ const image=['png','jpg','jpeg','webp'].includes(ext)
+ if(image&&chosen().port){toast('图片请选本机内置模型');continue}
+ if(image||['pdf','docx','xlsx'].includes(ext)){
  const bytes=await new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=reject;r.onload=()=>resolve(r.result.split(',')[1]);r.readAsDataURL(f)})
- const result=await new Promise(resolve=>{docRequest=resolve;native({op:ext,name:f.name,bytes})})
+ const result=await new Promise(resolve=>{docRequest=resolve;native({op:image?'image':ext,name:f.name,bytes})})
  if(result.cancel)continue
- item={name:result.name,text:result.text}
+ item={name:result.name,text:result.text||(image?'图片 · 无文字层':'')}
+ if(image){item.picture=true;pictures.set(item,bytes)}
  }else if('txt md csv json py swift js ts log html css yaml yml'.split(' ').includes(ext))item={name:f.name,text:await f.text()}
  else{toast('不支持此文件类型');continue}
  if(curr()!==owner||dest!==state.active){toast('对话已切换，请重新添加文件');break}
  if(!item.text?.trim()){toast('未提取到文字，扫描件请先识别');continue}
- if(item.text.length+(attach?.text.length||0)+item.name.length+6+ask.value.length>14000){toast('总长超过 14000 字，请缩小范围');continue}
+ if(item.text.length+(attach?.text.length||0)+item.name.length+6+ask.value.length>Math.max(14000,state.context||8192)){toast('总长超过 14000 字，请缩小范围');continue}
  pack([...pieces(),item])
  }
  }catch{toast('附件读取失败')}finally{reading=false;ask.focus()}

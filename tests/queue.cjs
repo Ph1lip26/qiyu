@@ -23,7 +23,7 @@ test('queue, error recovery, retry, review, draft and cancellation',async()=>{
  const capture=async name=>{if(process.env.SCREENSHOTS)await p.screenshot({path:path.join(process.env.SCREENSHOTS,name+'.png')})}
  await capture('home')
  const enter=async text=>{await p.fill('#prompt',text);await p.press('#prompt','Enter')}
- const done=()=>p.evaluate(()=>{receive({event:'delta',text:'结果为 **42**。'});receive({event:'done',seconds:1,tokens:8,first:.25,memory:2.5,peak:3,speed:40})})
+ const done=()=>p.evaluate(()=>{receive({event:'delta',text:'结果为 **42**。'});receive({event:'done',cached:30,inputs:40,hitRate:75,seconds:1,tokens:8,first:.25,memory:2.5,peak:3,speed:40})})
  await enter('第一条')
  await p.click('#care')
  await enter('第二条')
@@ -34,6 +34,8 @@ test('queue, error recovery, retry, review, draft and cancellation',async()=>{
  await p.fill('#prompt','未发送草稿')
  await done()
  assert.equal(await p.inputValue('#prompt'),'未发送草稿')
+ assert.ok(await p.evaluate(()=>sent[0].session && sent[0].session===sent[1].session))
+ assert.ok((await p.locator('#thread').innerText()).includes('缓存命中 75%'))
  assert.deepEqual(await p.evaluate(()=>sent.map(x=>[x.messages.at(-1).content,x.careful])),[['第一条',false],['第二条',true]])
  await p.evaluate(()=>receive({event:'error',text:'模拟错误'}))
  assert.equal(await p.evaluate(()=>sent.length),2)

@@ -25,6 +25,16 @@ def direct(req,emit):
   scope='本次已选择项目文件夹。' if req.get('hasFolder') else '当前尚未授权项目目录。请点击「工作台 → 选择文件夹」。'
   return '可以。栖语能读取授权目录里的文本文件、在顶层新建文件、预览并修改已有文件。'+scope+'\n\n你可以直接说“读取 记录.txt”或“把 记录.txt 的状态字段改为已完成”。写入前需要你确认，已有文件会备份并回读。不能任意访问整台 Mac 或删除文件。'+('知识库笔记可用「知识库」入口。' if ROOT.is_dir() else '')
  if len(s)>1500:return
+ from precise import transform
+ result=transform(s)
+ if result is not None:
+  emit('trace',text='本地精确排序或倒序 · 保留原表达')
+  return result
+ from runtime23 import exact_quantity
+ value=exact_quantity(s)
+ if value is not None:
+  emit('trace',text='确定性数量关系核验')
+  return value
  ans=solve(s) if not re.search(r'\d{13}',s) else None
  if ans:
   emit('trace',text='车辆工程 · 单位换算与守恒核验')

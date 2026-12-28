@@ -13,7 +13,7 @@ function restoreState(data,builtins=[]){
  const old=Array.isArray(restored.models)?restored.models:[]
  const selected=old[restored.which]
  const external=old.filter(m=>m?.port && !(Number(m.port)===18359 && ['Qwen3.5-4B-4bit','Qwen3.5-9B-4bit'].includes(m.model)))
- restored.models=[...installed,...external]
+ restored.models=[...installed,{model:'auto',port:0,name:'自动选择 · 4B / 9B'},...external]
  restored.which=Math.max(0,restored.models.findIndex(m=>m.model===selected?.model && m.port===selected?.port))
  return restored
 }
@@ -63,7 +63,7 @@ function rename(c){
 function removeChat(c){
  dialog('删除这段对话？');body.append(el('p','','将从本机历史中移除「'+c.title+'」和它的附件文字。删除后 10 秒内可撤销。'),button('确认删除',()=>{state.chats=state.chats.filter(x=>x!==c);modal.close();if(state.active===c.id){state.active=null;if(!temp){ask.value='';attach=null;restoreDraft()}};render();save();offerUndo(c)},'danger'))
 }
-const canThink=()=>!chosen().port && chosen().model.startsWith('Qwen3.5')
+const canThink=()=>!chosen().port && (chosen().model==='auto'||chosen().model.startsWith('Qwen3.5'))
 const queue=()=>curr()?.pending||[]
 
 function advance(){
@@ -92,7 +92,7 @@ function resize(){
  $('hint').textContent=busy?'回车排队':canThink()&&state.careful?'先拟答再核对':'可拖入文件'
  ask.style.height='auto';ask.style.height=ask.scrollHeight+'px'
  $('kb').disabled=busy||!!chosen().port||locked; $('send').disabled=committing||locked||scan||(!busy&&!ask.value.trim()&&!attach)
- $('send').innerHTML=icon(busy?'stop':'up');$('send').title=busy?'停止生成':'发送'
+ $('send').innerHTML=icon(busy?'stop':'up');$('send').title=busy?(active?.resume?.kind==='agent'?'暂停，稍后可恢复':'停止生成'):'发送'
  $('count').textContent=ask.value.length>500?ask.value.length+' 字':''
  $('attachment').hidden=!attach
  if(attach)paintFiles()
@@ -121,6 +121,11 @@ function message(m,i){
   const actions=el('div','actions'),copy=button('',()=>{native({op:'copy',text:m.text});toast('已复制回答')})
   copy.innerHTML=icon('copy');copy.title='复制回答';if(m.text)actions.append(copy)
   if(!busy&&!chosen().port){
+   for(const item of m.receipts||[])if(item.restore)actions.append(button('预览回滚',()=>{
+    if(item.root!==projectPath)return toast('请先重新授权原项目文件夹')
+    if(queue().length||attach)return toast('请先处理队列和附件')
+    submit({text:'回滚 '+item.path,agent:{mode:'desk',kind:'write',scope:'folder',query:projectPath,target:item.path,job:'恢复备份',version:item.version,restore:item.restore}})
+   }))
    if(m.error&&m.resume)node.append(button('恢复任务并核对',()=>resumeDesk(m.resume),'pathPick'))
    if(m.files)node.append(button(projectPath?'打开工作台':'授权项目文件夹',()=>projectPath?deskPanel():native({op:'project'}),'pathPick'))
    if(!temp&&m.candidate)node.append(button('确认记住这条信息',()=>memoryCandidate(m.candidate),'pathPick'))
@@ -155,6 +160,7 @@ function message(m,i){
 
   }
   if(m.text&&m!==active)actions.append(button('•••',e=>showMenu(e.currentTarget,[button('复制问答 Markdown',()=>copyMD(curr(),i)),button('导出问答',()=>exportDialog(curr(),'pair',i)),button('整理给 GPT',()=>exportDialog(curr(),'handoff'))])))
+  if(m.receipts?.length)actions.append(button('查看回执',()=>{dialog('实际工具回执');for(const x of m.receipts)body.append(el('p','',({plan:'工具规划',evidence:'原文核验',list:'列出文件',read:'已读取',search:'检索',write:'写入',note:'笔记更新'})[x.operation]+' '+(x.path||'')+(x.verified?' · 回读一致':'')+(x.count!=null?' · '+x.count+' 项':'')))}))
   if(m.stats){let info=el('span','',m.stats);info.title=m.detail||'';actions.append(info)}node.append(actions)
  }
  return node
@@ -175,7 +181,8 @@ let active,box,wait,follow=true
 function readInput(){
  if(reading)return toast('正在读取附件，请稍候');if(locked||scan||(!ask.value.trim()&&!attach))return
  let text=ask.value.trim()||'请帮我概括这份文档的要点。'
- if(text.length+(attach?.text.length||0)>14000)return toast('单次输入上限为 14000 字，请分段发送。')
+ if(pieces().some(x=>x.picture&&(chosen().port||!pictures.has(x))))return toast('图片仅供内置模型使用，重启后请重新添加')
+ if(text.length+(attach?.text.length||0)>Math.max(14000,state.context||8192))return toast('单次输入上限为 14000 字，请分段发送。')
  return {text,file:attach,thinking:canThink()&&!!state.thinking,careful:canThink()&&!!state.careful,model:chosen().model,port:chosen().port}
 }
 function send(){
@@ -185,6 +192,7 @@ function send(){
  if(queue().length)return toast('还有排队消息，请先继续或撤回。')
  if(!item.file&&!chosen().port){
   const task=chatFile(item.text)
+  if(task?.ambiguous)return toast('涉及多个文件的改动，请在工作台逐个指定目标并核对差异。')
   if(task&&!projectPath){native({op:'project'});return toast('选择项目文件夹后，请再次发送。')}
   if(task)item.agent=task
  }
@@ -211,9 +219,9 @@ function run(c,careful=canThink()&&!!state.careful,previous=null,agent=null,thin
  const prompt=c.msg.at(-1).text
  if(!agent&&!m.port){
   active.files=/文件|读写|目录/.test(prompt)
-  if(!temp&&/记住|我喜欢|我偏好|我决定|以后都|我的目标/.test(prompt))active.candidate=prompt.slice(0,300)
+  if(!temp&&!state.memoryOff&&/记住|我喜欢|我偏好|我决定|以后都|我的目标/.test(prompt))active.candidate=prompt.slice(0,300)
  }
- if(agent?.mode==='desk'&&!temp)active.resume={kind:agent.kind,job:agent.job,scope:agent.scope,target:agent.target,query:agent.query}
+ if(agent?.mode==='desk'&&!temp&&!agent.restore)active.resume={kind:agent.kind,job:agent.job,scope:agent.scope,target:agent.target,query:agent.query,named:agent.named}
  active.thinking=!!(thinking&&!careful&&!agent&&!m.port)
  active.trace=[agent?'准备连接知识库':careful?'准备复核':'准备回答']
  if(agent){active.agent=true;active.target=agent.query;active.desk=agent.mode==='desk';active.name+=active.desk?' · 工作台':' · 知识库';if(active.desk)active.trace=['准备工作台']}
@@ -223,18 +231,20 @@ function run(c,careful=canThink()&&!!state.careful,previous=null,agent=null,thin
  wait=el('span','pending','准备回答…');box.append(wait)
  scrollArea.scrollTop=scrollArea.scrollHeight
  traceClock=setInterval(()=>refreshTrace(),500)
- if(agent){native({op:'ask',model:m.model,port:0,idle:state.idle,agent});if(!active.desk)active.form=agent;return}
- const digest=m.port?'':condensed(messages)
- if(digest)refreshTrace('已压缩较早对话 · 保留关键用户原话')
- native({op:'ask',memoryCandidate:!!active.candidate&&/^请?记住/.test(prompt),digest:m.port?'':[!temp&&state.personal,digest].filter(Boolean).join('\n'),thinking:active.thinking,instruction:m.port?'':state.instruction||'',careful,model:m.model,port:m.port,messages:messages.slice(digest?-13:-31),idle:state.idle})
- if(messages.length>31)active.short=true
+ if(agent){native({op:'ask',context:state.context||8192,session:c.id,model:m.model,port:0,idle:state.idle,agent});if(!active.desk)active.form=agent;return}
+ const images=(c.msg.at(-2).file?.items||[]).filter(x=>x.picture).map(x=>pictures.get(x)).filter(Boolean)
+ if(images.length){active.name='千问 4B · 看图';refreshTrace('本机联合读图 · '+images.length+' 张')}
+ const digest=m.port?'':[recall(prompt),messages.length>101?condensed(messages):''].filter(Boolean).join('\n')
+
+ native({op:'ask',session:c.id,memoryCandidate:!!active.candidate&&/^请?记住/.test(prompt),images,context:state.context||8192,digest,thinking:active.thinking,instruction:m.port?'':state.instruction||'',careful,model:m.model,port:m.port,messages:m.port?messages.slice(-31):messages.slice(-101),idle:state.idle})
+ if(messages.length>(m.port?31:101))active.short=true
 }
 scrollArea.onscroll=()=>{follow=scrollArea.scrollHeight-scrollArea.clientHeight-scrollArea.scrollTop<90}
 function finish(note='',bad=false){
  if(!busy)return
  traceEnd()
  if(!active.matches&&active.form?.mode!=='research')delete active.form
- busy=false;active.note=note||(active.short?'只使用了近期内容，较早的附件可能未传入。':'');active.error=bad
+ busy=false;active.note=note||(active.short?'已压缩或截短较早上下文，原文可在本对话查看。':'');active.error=bad
  if(!active.text&&!note){active.note='没有收到回答，请重试。';active.error=true}
  if(active.error&&active.versions){recover(curr());toast((note||'未收到答复')+' · 已保留原回答')}
  if((active.error||note)&&queue().length)curr().paused=true
@@ -244,13 +254,13 @@ function finish(note='',bad=false){
  if(next)advance()
  if(!busy&&!chosen().port&&state.idle===0)native({op:'stop'})
 }
-$('send').onclick=()=>{if(committing)return;if(busy){native({op:'stop'});finish('已停止生成',true)}else send()}
+$('send').onclick=()=>{if(committing)return;if(busy){native({op:'stop'});finish(active?.resume?.kind==='agent'?'已暂停，恢复时重新核验已读来源':'已停止生成',true)}else send()}
 function choose(i){if(blocked())return;native({op:'stop'});state.which=i;live=false;mem='';render();save();modal.close()}
 $('model').onclick=()=>{if(!blocked())showMenu($('model'),[...state.models.map((m,i)=>button((i===state.which?'✓  ':'')+m.name,()=>choose(i),i===state.which?'chosen':'')),button('＋  连接其他本地模型',prefs)])}
 function prefs(){
  if(blocked())return
  dialog('设置与模型')
- body.innerHTML='<label>内置模型内存释放</label><select id="idle"><option value="0">回答后立即释放</option><option value="60">1 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="1800">30 分钟</option></select><p>选择立即释放时，会先处理完队列。聊天记录保留，下次提问会重新加载。</p><div id="ram"></div><label>本轮资源</label><p id="metrics"></p><label>连接本机其他模型</label><div class="row"><select id="source"><option value="1234">LM Studio</option><option value="11434">Ollama</option><option value="8080">其他兼容服务</option></select><input id="port" type="number" min="1024" max="65535" value="1234" aria-label="服务端口"></div><p>先在相应软件中启动本地服务。仅连接 127.0.0.1 的 OpenAI 兼容接口。请确认模型在本机运行，内存释放由该服务管理。</p><div id="found"></div><div class="row"><button id="find">查找模型</button><span class="space"></span><button class="primary" id="ok">完成</button></div>'
+ body.innerHTML='<label>内置模型内存释放</label><select id="idle"><option value="0">回答后立即释放</option><option value="60">1 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="1800">30 分钟</option></select><p>选择立即释放时，会先处理完队列。聊天记录保留，下次提问会重新加载。千问在内存中按会话隔离保留最多四个快照，合计上限 768 MiB，最长空闲 2 分钟。内存紧张时提前释放缓存，压力严重时在任务结束后卸载模型。</p><div id="ram"></div><label>本轮资源</label><p id="metrics"></p><label>连接本机其他模型</label><div class="row"><select id="source"><option value="1234">LM Studio</option><option value="11434">Ollama</option><option value="8080">其他兼容服务</option></select><input id="port" type="number" min="1024" max="65535" value="1234" aria-label="服务端口"></div><p>先在相应软件中启动本地服务。仅连接 127.0.0.1 的 OpenAI 兼容接口。请确认模型在本机运行，内存释放由该服务管理。</p><div id="found"></div><div class="row"><button id="find">查找模型</button><span class="space"></span><button class="primary" id="ok">完成</button></div>'
  extraPrefs();$('metrics').textContent=curr()?.msg.at(-1)?.detail||'内置模型按需加载。回答后可查看输入长度和 MLX 峰值。'
  $('idle').value=state.idle;$('idle').onchange=()=>{state.idle=+$('idle').value;save();if(live)native(state.idle?{op:'timer',idle:state.idle}:{op:'stop'})}
  $('source').onchange=()=>{$('port').value=$('source').value}
@@ -288,19 +298,23 @@ window.receive=d=>{
  case 'thought':if(active)active.thoughtText=(active.thoughtText||'')+d.text;break
  case 'draft':if(active){active.draftText=(active.draftText||'')+d.text}break
  case 'matches':if(active)active.matches=d.paths;break
- case 'checkpoint':if(active?.resume){Object.assign(active.resume,{plan:d.plan,steps:d.steps});save()}break
+ case 'checkpoint':if(active?.resume){Object.assign(active.resume,{plan:d.plan,steps:d.steps,reads:d.reads||[]});save()}break
  case 'project':projectChanged(d.path);break
- case 'trace':if(active){if(d.path)active.target=d.path;refreshTrace(d.text);wait.textContent=d.text}break
+ case 'trace':if(active){if(d.text.startsWith('自动选择 '))active.name=d.text;if(d.path)active.target=d.path;refreshTrace(d.text);wait.textContent=d.text}break
  case 'proposal':proposal(d);break
  case 'short':if(active)active.short=true;break
- case 'loaded':live=true;status();if(busy){active.used=d.used;$('status').lastElementChild.textContent='输入 '+d.used+' / 8192'}break
- case 'progress':if(busy){mem=d.memory;$('status').lastElementChild.textContent=(d.speed?d.speed+' t/s · ':'')+d.tokens+' token · MLX '+mem+' GB'}break
+ case 'loaded':live=true;status();if(busy){active.used=d.used;active.limit=d.limit||8192;$('status').lastElementChild.textContent='输入 '+d.used+' / '+active.limit}break
+ case 'progress':if(busy){mem=d.memory;$('status').lastElementChild.textContent=(d.speed?d.speed+' t/s · ':'')+d.tokens+' token'+(d.hitRate!=null?' · 命中 '+d.hitRate+'%':'')+' · MLX '+mem+' GB'}break
+ case 'unloaded':live=false;mem='';if(!busy)status();break
  case 'idle':live=false;mem='';status();break
  case 'delta':if(busy){if(!active.text){refreshTrace(active.agent?'返回执行结果':'正在输出答案');clearInterval(traceClock);active.traceDone=true;const detail=box.previousElementSibling;if(detail?.classList.contains('trace-box'))detail.open=false}active.text+=d.text;box.innerHTML=md.render(active.text);if(follow)scrollArea.scrollTop=scrollArea.scrollHeight}break
  case 'done':
   if(!busy)break
-  mem=d.memory||'';active.stats=[d.speed?d.speed+' t/s':'',d.first!=null?'首字 '+d.first+' 秒':'',d.seconds?d.seconds+' 秒':'',d.tokens?d.tokens+' token':''].filter(Boolean).join(' · ')
-  active.detail=d.peak?'输入 '+active.used+' / 8192 · '+(active.thinking?'思考 ':'复核 ')+d.thought+' token · MLX 峰值 '+d.peak+' GB':''
+  mem=d.memory||'';active.stats=[d.hitRate!=null?'缓存命中 '+d.hitRate+'%':'',d.speed?d.speed+' t/s':'',d.first!=null?'首字 '+d.first+' 秒':'',d.seconds?d.seconds+' 秒':'',d.tokens?d.tokens+' token':''].filter(Boolean).join(' · ')
+  active.detail=(d.inputs?'复用 '+d.cached+' / '+d.inputs+' token'+(d.peak?' · ':''):'')+(d.peak?'输入 '+active.used+' / '+active.limit+' · '+(active.thinking?'思考 ':'复核 ')+d.thought+' token · MLX 峰值 '+d.peak+' GB':'')
+  if(d.cacheReason)active.detail+=' · '+d.cacheReason
+  if(d.vision)live=false
+  if(d.receipts?.length){active.receipts=d.receipts;active.stats+=' · '+d.receipts.length+' 条回执'}
   if(d.failed){finish('执行没有成功，请检查输出后重试。',true);break}
   if(d.outcome)active.outcome=d.outcome
   delete active.resume

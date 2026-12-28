@@ -130,6 +130,7 @@ def task(req,emit,generate,root=ROOT,backup=BACKUP,approve=decision):
   saved=Vault(root,backup).apply(path,old,new)
   trace('已保存原文备份 · '+saved)
   check(m.call('read_note',path=path)==new,'写入后 MCP 回读不一致，请检查笔记和备份。')
+  emit('receipt',path=path,verified=True,operation='note',backup=saved)
   trace('MCP 回读与已确认版本一致')
   return '已更新「'+path+'」，并回读核对通过。备份位置可在处理记录中查看。'
  finally:m.close()
